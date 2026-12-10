@@ -50,6 +50,8 @@
     document.querySelectorAll('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === name));
     document.getElementById('crumbCurrent').textContent = labels[name];
     document.getElementById('sidebar').classList.remove('open');
+    document.getElementById('sidebarScrim')?.classList.remove('visible');
+    document.getElementById('mobileMenu')?.setAttribute('aria-expanded', 'false');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (name === 'kelola') loadManagement();
   };
@@ -297,7 +299,9 @@
       item.hidden = !allowed;
       if (allowed) {
         const [icon, label] = labelsByView[name];
-        item.innerHTML = `<span class="nav-icon">${featureIcon(icon)}</span><span class="nav-item-label">${label}</span>${name === 'kasus' && state.caseStats?.pending ? `<span class="nav-count">${state.caseStats.pending}</span>` : ''}`;
+        item.setAttribute('aria-label', label);
+        item.setAttribute('title', label);
+        item.innerHTML = `<span class="nav-icon" aria-hidden="true">${featureIcon(icon)}</span><span class="nav-item-label">${label}</span>${name === 'kasus' && state.caseStats?.pending ? `<span class="nav-count" aria-label="${state.caseStats.pending} laporan menunggu">${state.caseStats.pending}</span>` : ''}`;
       }
     });
     const label = document.querySelector('.nav-label'); if (label) label.textContent = config.skin === 'student' ? 'RUANG BELAJAR' : 'MENU KERJA';
@@ -463,7 +467,7 @@
   const renderCategories = () => {
     const select = document.getElementById('incidentType');
     if (!state.categories.length) {
-      select.innerHTML = '<option value="">Pilihan kejadian belum tersedia. Hubungi pengelola sekolah.</option>';
+      select.innerHTML = '<option value="">Kategori kejadian belum tersedia. Coba muat ulang halaman atau hubungi pengelola sekolah.</option>';
       select.disabled = true;
       return;
     }
@@ -577,6 +581,9 @@
 
   const hydrate = (data) => {
     Object.assign(state, data);
+    state.categories = Array.isArray(data.report_categories)
+      ? data.report_categories
+      : (Array.isArray(data.categories) ? data.categories : []);
     renderStaticIcons();
     state.caseStats = data.case_stats || null;
     state.roleMetrics = data.role_metrics || {};
@@ -798,7 +805,19 @@
     if (card) drawActivityPlot(card, button.dataset.activitySeries);
   });
   document.querySelectorAll('[data-action="report"]').forEach((el) => el.addEventListener('click', () => go('lapor')));
-  document.getElementById('mobileMenu').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
+  const sidebar = document.getElementById('sidebar');
+  const sidebarScrim = document.getElementById('sidebarScrim');
+  const setSidebarOpen = (open) => {
+    sidebar.classList.toggle('open', open);
+    document.getElementById('mobileMenu').setAttribute('aria-expanded', String(open));
+    sidebarScrim?.classList.toggle('visible', open);
+  };
+  document.getElementById('mobileMenu').setAttribute('aria-expanded', 'false');
+  document.getElementById('mobileMenu').addEventListener('click', () => setSidebarOpen(!sidebar.classList.contains('open')));
+  sidebarScrim?.addEventListener('click', () => setSidebarOpen(false));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && sidebar.classList.contains('open')) setSidebarOpen(false);
+  });
   document.querySelector('.notification')?.addEventListener('click', (event) => {
     event.stopPropagation();
     const panel = document.getElementById('notificationPanel');
@@ -1131,25 +1150,7 @@
 
   const chatForm = document.getElementById('chatForm');
   const sendChat = (message) => {
-    const text = message.trim();
-    if (!text) return;
-    const messages = document.getElementById('chatMessages');
-    const user = document.createElement('div'); user.className = 'chat-message user-message';
-    const bubble = document.createElement('div');
-    const p = document.createElement('p'); p.textContent = text;
-    const time = document.createElement('small'); time.textContent = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(new Date());
-    bubble.append(p, time); user.append(bubble); messages.append(user);
-    messages.querySelector('.suggestion-label')?.remove(); messages.querySelector('.suggestions')?.remove();
-    const reply = document.createElement('div'); reply.className = 'chat-message bot-message';
-    const icon = document.createElement('span'); icon.className = 'bot-avatar'; icon.innerHTML = featureIcon('message');
-    const replyBubble = document.createElement('div'); const response = document.createElement('p');
-    response.textContent = /darurat|bahaya|takut|disakiti|dipukul|terancam|melukai/i.test(text)
-      ? 'Jika ada bahaya sekarang, segera cari orang dewasa tepercaya di dekatmu. Kamu bisa bicara kepada guru, keluarga, atau petugas sekolah. Jangan menunggu aplikasi jika keselamatanmu terancam.'
-      : /bantu|teman|dikucil|saksi/i.test(text)
-        ? 'Dengarkan dan tunjukkan bahwa temanmu tidak sendirian. Jangan menyebarkan cerita atau bukti. Jika aman, ajak teman bicara kepada orang dewasa tepercaya seperti guru BK atau wali kelas.'
-        : 'Terima kasih sudah bercerita. Respons di prototipe ini adalah contoh panduan, bukan jawaban dari AI atau psikolog. Untuk situasi nyata, bicaralah dengan orang dewasa tepercaya atau petugas.';
-    const replyTime = document.createElement('small'); replyTime.textContent = 'Contoh respons   bukan layanan AI';
-    replyBubble.append(response, replyTime); reply.append(icon, replyBubble); messages.append(reply); messages.scrollTop = messages.scrollHeight;
+    if (String(message || '').trim()) toast('Sahabat AI Care belum tersedia. Silakan hubungi guru BK, keluarga, atau petugas sekolah.');
   };
   chatForm.addEventListener('submit', (event) => { event.preventDefault(); const input = document.getElementById('chatInput'); sendChat(input.value); input.value = ''; });
   document.querySelectorAll('[data-prompt]').forEach((button) => button.addEventListener('click', () => sendChat(button.dataset.prompt)));

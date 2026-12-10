@@ -17,6 +17,8 @@
 
 Untuk Laragon virtual host, document root harus mengarah ke `public/`. Jangan menjalankan `migrate:fresh`. AI Care belum memerlukan API key karena integrasi AI ditunda.
 
+Untuk QA, jalankan `composer test`; test memakai SQLite memory, bukan database aktif. Akun demo hanya dapat dibuat dengan seeder berpagar environment (lihat `docs/DEMO_ACCOUNTS.md`). Backup dan restore belum otomatis; ikuti `docs/BACKUP_RESTORE.md`.
+
 ## Operasional
 
 Pastikan `storage/` dan `bootstrap/cache` dapat ditulis PHP. Untuk deployment gunakan HTTPS, secret manager/environment yang aman, backup database terenkripsi, kebijakan retensi, dan monitoring error. Jangan deploy konfigurasi debug lokal.

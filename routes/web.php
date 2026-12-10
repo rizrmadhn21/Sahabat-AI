@@ -16,6 +16,7 @@ Route::middleware('guest')->group(function () {
 Route::middleware(['auth', 'account.active'])->group(function () {
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/dashboard', [DashboardController::class, 'index']);
+    Route::view('/privacy', 'privacy')->name('privacy');
     Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
     Route::get('/profile/photo', [DashboardController::class, 'profilePhoto'])->name('profile.photo');
 
@@ -29,6 +30,7 @@ Route::middleware(['auth', 'account.active'])->group(function () {
         Route::put('/management/roles/{roleId}/permissions', [ManagementController::class, 'updateRolePermissions'])->whereNumber('roleId')->middleware('permission:role.manage')->name('management-role-permissions');
         Route::post('/management/users', [ManagementController::class, 'createUser'])->middleware('permission:user.manage')->name('management-user-create');
         Route::patch('/management/users/{userId}', [ManagementController::class, 'updateUser'])->whereNumber('userId')->middleware('permission:user.manage')->name('management-user-update');
+        Route::post('/management/guardian-links', [ManagementController::class, 'linkGuardian'])->middleware('permission:user.manage')->name('management-guardian-link');
         Route::post('/management/classes', [ManagementController::class, 'createClass'])->middleware('permission:class.manage')->name('management-class-create');
         Route::post('/management/modules', [ManagementController::class, 'createModule'])->middleware('permission:content.review')->name('management-module-create');
         Route::post('/management/contents', [ManagementController::class, 'createContent'])->middleware('permission:content.review')->name('management-content-create');
@@ -44,6 +46,7 @@ Route::middleware(['auth', 'account.active'])->group(function () {
         Route::get('/bootstrap', [DashboardController::class, 'bootstrap'])->name('bootstrap');
         Route::post('/notifications/read', [DashboardController::class, 'markNotificationsRead'])->name('notifications-read');
         Route::post('/profile', [DashboardController::class, 'updateProfile'])->name('profile.update');
+        Route::post('/consent-records', [DashboardController::class, 'recordConsent'])->name('consent-records.store');
         Route::get('/case_summary', [DashboardController::class, 'caseSummary'])->middleware('permission:report.review')->name('case-summary');
         Route::get('/cases', [DashboardController::class, 'caseQueue'])->middleware('permission:report.review')->name('cases');
         Route::get('/case-staff', [DashboardController::class, 'caseStaff'])->middleware('permission:case.assign')->name('case-staff');

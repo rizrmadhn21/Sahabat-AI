@@ -117,25 +117,45 @@ class ManagementController extends Controller
         $data = $request->validate([
             'account_status' => ['required', Rule::in(['ACTIVE','INACTIVE','SUSPENDED','PENDING'])],
             'user_type' => ['nullable', Rule::in($allowedRoles)],
-            'consent_status' => ['nullable', Rule::in(['NOT_REQUIRED','PENDING','GRANTED','REVOKED'])],
         ]);
         abort_if(!empty($data['user_type']) && !$user->hasPermission('role.manage'), 403, 'Perubahan role memerlukan izin role.manage.');
         $effectiveType = $data['user_type'] ?? $target->user_type;
         if ($effectiveType === 'STUDENT' && $data['account_status'] === 'ACTIVE') {
-            $savedConsent = DB::table('users')->where('user_id', $userId)->value('consent_status');
-            abort_unless(($data['consent_status'] ?? null) === 'GRANTED' || (($data['consent_status'] ?? null) === null && $savedConsent === 'GRANTED'), 422, 'Akun siswa hanya bisa diaktifkan setelah persetujuan wali diverifikasi.');
+            $guardianConsent = DB::table('consent_records')->where('subject_user_id', $userId)->where('consent_type', 'GUARDIAN_PROCESSING')->where('status', 'GRANTED')->exists();
+            $verifiedLink = DB::table('guardian_links')->where('student_user_id', $userId)->where('consent_for_child', 1)->whereNotNull('verified_at')->exists();
+            abort_unless($guardianConsent && $verifiedLink, 422, 'Akun siswa hanya bisa diaktifkan setelah persetujuan wali tercatat dan relasinya diverifikasi.');
         }
         DB::transaction(function () use ($request, $userId, $data) {
-            DB::table('users')->where('user_id', $userId)->update(array_filter(['account_status' => $data['account_status'], 'user_type' => $data['user_type'] ?? null, 'consent_status' => $data['consent_status'] ?? null, 'updated_at' => now()]));
+            DB::table('users')->where('user_id', $userId)->update(array_filter(['account_status' => $data['account_status'], 'user_type' => $data['user_type'] ?? null, 'updated_at' => now()]));
             if (!empty($data['user_type'])) {
                 $roleId = DB::table('roles')->where('role_code', $data['user_type'])->value('role_id');
                 abort_unless($roleId, 422, 'Role belum tersedia di database.');
                 DB::table('user_roles')->where('user_id', $userId)->delete();
                 DB::table('user_roles')->insert(['user_id' => $userId, 'role_id' => $roleId]);
             }
-            $this->audit($request, 'USER_ACCESS_UPDATED', 'user', $userId, ['account_status' => $data['account_status'], 'user_type' => $data['user_type'] ?? null, 'consent_status' => $data['consent_status'] ?? null]);
+            $this->audit($request, 'USER_ACCESS_UPDATED', 'user', $userId, ['account_status' => $data['account_status'], 'user_type' => $data['user_type'] ?? null]);
         });
         return response()->json(['ok' => true]);
+    }
+
+    public function linkGuardian(Request $request)
+    {
+        $admin = $request->user();
+        abort_unless($admin->user_type === 'INSTITUTION_ADMIN' && $admin->hasPermission('user.manage') && $admin->institution_id, 403);
+        $data = $request->validate([
+            'student_user_id' => ['required', 'integer', 'exists:users,user_id'],
+            'guardian_user_id' => ['required', 'integer', 'different:student_user_id', 'exists:users,user_id'],
+            'relationship_type' => ['required', Rule::in(['PARENT','LEGAL_GUARDIAN','OTHER_GUARDIAN'])],
+        ]);
+        $student = DB::table('users')->where('user_id', $data['student_user_id'])->where('user_type', 'STUDENT')->where('institution_id', $admin->institution_id)->first(['user_id']);
+        $guardian = DB::table('users')->where('user_id', $data['guardian_user_id'])->where('user_type', 'PARENT')->where('institution_id', $admin->institution_id)->first(['user_id']);
+        abort_unless($student && $guardian, 422, 'Siswa dan wali harus memiliki role yang benar di institusi ini.');
+        DB::table('guardian_links')->updateOrInsert(
+            ['student_user_id' => $student->user_id, 'guardian_user_id' => $guardian->user_id],
+            ['relationship_type' => $data['relationship_type'], 'consent_for_child' => 0, 'verified_at' => now()]
+        );
+        $this->audit($request, 'GUARDIAN_LINK_VERIFIED', 'guardian_link', $student->user_id, ['guardian_user_id' => $guardian->user_id, 'verification' => 'institution_admin']);
+        return response()->json(['ok' => true, 'verified' => true, 'consent_recorded' => false], 201);
     }
 
     public function createInstitution(Request $request)
@@ -170,6 +190,10 @@ class ManagementController extends Controller
         abort_unless($role, 404, 'Role tidak ditemukan.');
         $data = $request->validate(['permission_ids' => ['present', 'array'], 'permission_ids.*' => ['integer', 'exists:permissions,permission_id']]);
         $permissionIds = array_values(array_unique(array_map('intval', $data['permission_ids'])));
+        $identityPermissionId = DB::table('permissions')->where('permission_code', 'reporter.identity.view')->value('permission_id');
+        if ($identityPermissionId && $role->role_code !== 'CASE_OFFICER') {
+            $permissionIds = array_values(array_diff($permissionIds, [(int) $identityPermissionId]));
+        }
         if ($role->role_code === 'PLATFORM_ADMIN') {
             $required = DB::table('permissions')->whereIn('permission_code', ['platform.manage','role.manage','audit.view','security.monitor','analytics.global','user.manage'])->pluck('permission_id')->map(fn ($id) => (int) $id)->all();
             $permissionIds = array_values(array_unique(array_merge($permissionIds, $required)));

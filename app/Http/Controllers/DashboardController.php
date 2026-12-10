@@ -439,18 +439,34 @@ class DashboardController extends Controller
         $report = $this->authorizedCaseQuery($request, $reportId)
             ->join('report_categories as c', 'c.category_id', '=', 'r.category_id')
             ->leftJoin('users as assigned', 'assigned.user_id', '=', 'r.assigned_officer_id')
-            ->leftJoin('users as reporter', 'reporter.user_id', '=', 'r.reporter_user_id')
-            ->first(['r.report_id', 'r.report_number', 'r.reporter_mode', 'r.narrative', 'r.urgency', 'r.report_status', 'r.safety_concern', 'r.submitted_at', 'r.incident_date', 'r.incident_location', 'r.assigned_officer_id', 'assigned.full_name as assigned_officer_name', 'reporter.full_name as reporter_name', 'c.category_name']);
+            ->first(['r.report_id', 'r.report_number', 'r.reporter_mode', 'r.reporter_user_id', 'r.narrative', 'r.urgency', 'r.report_status', 'r.safety_concern', 'r.submitted_at', 'r.incident_date', 'r.incident_location', 'r.assigned_officer_id', 'assigned.full_name as assigned_officer_name', 'c.category_name']);
 
-        if (!$report) return response()->json(['error' => 'Laporan tidak ditemukan atau kamu tidak ditugaskan untuk menanganinya.'], 404);
+        if (!$report) {
+            $this->logSensitiveAccess($request, 'REPORT_ACCESS_DENIED', 'bullying_report', $reportId, 'DENIED', 'Outside assignment or institution scope');
+            return response()->json(['error' => 'Laporan tidak ditemukan atau kamu tidak ditugaskan untuk menanganinya.'], 404);
+        }
         try {
             $privateData = json_decode(Crypt::decryptString($report->narrative), true, 512, JSON_THROW_ON_ERROR);
         } catch (\Throwable $exception) {
             $privateData = ['narrative' => 'Isi laporan ini menggunakan format enkripsi lama dan perlu diperiksa administrator.', 'incident_date' => null, 'incident_location' => null];
         }
         unset($report->narrative);
-        $reporterIdentity = $report->reporter_mode === 'ANONYMOUS' ? null : $report->reporter_name;
-        unset($report->reporter_name);
+        $reporterIdentity = null;
+        $canViewReporterIdentity = $report->reporter_mode !== 'ANONYMOUS'
+            && $request->user()->user_type === 'CASE_OFFICER'
+            && !$request->user()->hasRole('COUNSELOR')
+            && $request->user()->hasPermission('reporter.identity.view');
+        if ($canViewReporterIdentity && $report->reporter_user_id) {
+            $reporterIdentity = DB::table('users')->where('user_id', $report->reporter_user_id)->value('full_name');
+            DB::table('data_access_logs')->insert([
+                'user_id' => $request->user()->user_id, 'institution_id' => $request->user()->institution_id,
+                'role_code' => $request->user()->user_type, 'event_name' => 'REPORTER_IDENTITY_VIEWED',
+                'entity_name' => 'bullying_report', 'entity_id' => $reportId, 'outcome' => 'SUCCESS',
+                'purpose' => 'Authorized case handling', 'ip_address' => $request->ip(),
+                'user_agent' => mb_substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
+            ]);
+        }
+        unset($report->reporter_user_id);
 
         $evidence = $request->user()->user_type === 'CASE_OFFICER' && !$request->user()->hasRole('COUNSELOR')
             ? DB::table('report_evidence')->where('report_id', $reportId)->orderBy('uploaded_at')->get(['evidence_id', 'evidence_type', 'original_filename', 'uploaded_at'])
@@ -458,7 +474,7 @@ class DashboardController extends Controller
 
         DB::table('data_access_logs')->insert([
             'user_id' => $request->user()->user_id, 'institution_id' => $request->user()->institution_id,
-            'event_name' => 'REPORT_DETAIL_VIEWED', 'entity_name' => 'bullying_report', 'entity_id' => $reportId,
+            'role_code' => $request->user()->user_type, 'event_name' => 'REPORT_DETAIL_VIEWED', 'entity_name' => 'bullying_report', 'entity_id' => $reportId, 'outcome' => 'SUCCESS',
             'purpose' => 'Case handling', 'ip_address' => $request->ip(),
             'user_agent' => mb_substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
         ]);
@@ -481,13 +497,19 @@ class DashboardController extends Controller
     public function downloadEvidence(Request $request, int $reportId, int $evidenceId)
     {
         $user = $request->user();
-        abort_unless($user->user_type === 'CASE_OFFICER' && !$user->hasRole('COUNSELOR'), 403, 'Bukti laporan hanya tersedia bagi Officer yang berwenang.');
-        abort_unless($this->authorizedCaseQuery($request, $reportId)->first(['r.report_id']), 404, 'Kasus tidak ditemukan atau berada di luar cakupanmu.');
+        if ($user->user_type !== 'CASE_OFFICER' || $user->hasRole('COUNSELOR')) {
+            $this->logSensitiveAccess($request, 'REPORT_ACCESS_DENIED', 'report_evidence', $evidenceId, 'DENIED', 'Officer role required');
+            abort(403, 'Bukti laporan hanya tersedia bagi Officer yang berwenang.');
+        }
+        if (!$this->authorizedCaseQuery($request, $reportId)->first(['r.report_id'])) {
+            $this->logSensitiveAccess($request, 'REPORT_ACCESS_DENIED', 'bullying_report', $reportId, 'DENIED', 'Outside assignment or institution scope');
+            abort(404, 'Kasus tidak ditemukan atau berada di luar cakupanmu.');
+        }
         $evidence = DB::table('report_evidence')->where('evidence_id', $evidenceId)->where('report_id', $reportId)->first(['file_path', 'original_filename']);
         abort_unless($evidence && Storage::disk('local')->exists($evidence->file_path), 404, 'Bukti tidak ditemukan.');
         DB::table('data_access_logs')->insert([
             'user_id' => $user->user_id, 'institution_id' => $user->institution_id,
-            'event_name' => 'REPORT_EVIDENCE_DOWNLOADED', 'entity_name' => 'report_evidence', 'entity_id' => $evidenceId,
+            'role_code' => $user->user_type, 'event_name' => 'REPORT_EVIDENCE_DOWNLOADED', 'entity_name' => 'report_evidence', 'entity_id' => $evidenceId, 'outcome' => 'SUCCESS',
             'purpose' => 'Case handling', 'ip_address' => $request->ip(),
             'user_agent' => mb_substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
         ]);
@@ -748,8 +770,12 @@ class DashboardController extends Controller
             'incident_date' => ['nullable', 'date_format:Y-m-d\\TH:i'],
             'location' => ['nullable', 'string', 'max:180'],
             'safety_concern' => ['required', 'boolean'],
-            'evidence' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf,mp4', 'max:10240'],
+            'evidence' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf,mp4', 'mimetypes:image/jpeg,image/png,image/webp,application/pdf,video/mp4', 'extensions:jpg,jpeg,png,webp,pdf,mp4', 'max:10240'],
         ]);
+        if ($data['mode'] === 'ANONYMOUS' && $request->hasFile('evidence')
+            && !in_array($request->file('evidence')->getMimeType(), ['image/jpeg', 'image/png', 'image/webp'], true)) {
+            throw ValidationException::withMessages(['evidence' => 'Untuk laporan anonim, bukti PDF/video belum dapat diterima karena metadata file tersebut belum dapat dibersihkan.']);
+        }
 
         $payload = json_encode([
             'narrative' => $data['narrative'],
@@ -779,18 +805,12 @@ class DashboardController extends Controller
 
         if ($request->hasFile('evidence')) {
             $file = $request->file('evidence');
-            $path = $file->store('private/report-evidence/' . $reportId, 'local');
+            [$path, $type, $originalName, $uploadedBy] = $this->storeReportEvidence($file, $reportId, $data['mode'] === 'ANONYMOUS', $user->user_id);
             $storedEvidencePath = $path;
-            $mime = $file->getMimeType();
-            $type = str_starts_with((string) $mime, 'image/') ? 'IMAGE' : ($mime === 'video/mp4' ? 'VIDEO' : 'DOCUMENT');
-            $extension = strtolower($file->guessExtension() ?: 'bin');
-            $originalName = $data['mode'] === 'ANONYMOUS'
-                ? 'bukti-laporan.' . $extension
-                : mb_substr(basename(str_replace('\\', '/', $file->getClientOriginalName())), 0, 180);
             DB::table('report_evidence')->insert([
                 'report_id' => $reportId, 'evidence_type' => $type, 'file_path' => $path,
                 'original_filename' => $originalName,
-                'uploaded_by' => $data['mode'] === 'ANONYMOUS' ? null : $user->user_id,
+                'uploaded_by' => $data['mode'] === 'ANONYMOUS' ? null : $uploadedBy,
                 'uploaded_at' => now(), 'access_level' => 'RESTRICTED',
             ]);
         }
@@ -809,6 +829,105 @@ class DashboardController extends Controller
         }
 
         return response()->json(['ok' => true, 'report_number' => $reportNumber, 'status' => 'SUBMITTED', 'evidence_attached' => $request->hasFile('evidence')], 201);
+    }
+
+    private function storeReportEvidence(\Illuminate\Http\UploadedFile $file, int $reportId, bool $anonymous, int $userId): array
+    {
+        if ($anonymous) {
+            $mime = $file->getMimeType();
+            $formats = ['image/jpeg' => ['jpg', 'jpg'], 'image/png' => ['png', 'png'], 'image/webp' => ['webp', 'webp']];
+            if (!isset($formats[$mime]) || !function_exists('imagecreatefromstring')) {
+                throw ValidationException::withMessages(['evidence' => 'Pembersihan metadata gambar tidak tersedia di server; kirim laporan anonim tanpa file.']);
+            }
+            $dimensions = @getimagesize($file->getRealPath());
+            if (!$dimensions || ($dimensions[0] * $dimensions[1]) > 20000000) {
+                throw ValidationException::withMessages(['evidence' => 'Gambar tidak valid atau dimensinya terlalu besar untuk diproses aman.']);
+            }
+            $image = @imagecreatefromstring(file_get_contents($file->getRealPath()));
+            if (!$image) throw ValidationException::withMessages(['evidence' => 'Gambar tidak dapat diproses dengan aman.']);
+            ob_start();
+            $written = match ($mime) {
+                'image/jpeg' => imagejpeg($image, null, 90),
+                'image/png' => imagepng($image, null, 6),
+                'image/webp' => function_exists('imagewebp') ? imagewebp($image, null, 88) : false,
+            };
+            $cleanImage = ob_get_clean();
+            imagedestroy($image);
+            if (!$written || !$cleanImage) throw ValidationException::withMessages(['evidence' => 'Metadata gambar tidak dapat dibersihkan; kirim laporan anonim tanpa file.']);
+            [$extension, $storedExtension] = $formats[$mime];
+            $path = 'private/report-evidence/' . $reportId . '/' . Str::uuid() . '.' . $storedExtension;
+            if (!Storage::disk('local')->put($path, $cleanImage)) throw new \RuntimeException('Gagal menyimpan bukti privat.');
+            return [$path, 'IMAGE', 'bukti-laporan.' . $extension, null];
+        }
+
+        $path = $file->store('private/report-evidence/' . $reportId, 'local');
+        if (!$path) throw new \RuntimeException('Gagal menyimpan bukti privat.');
+        $mime = $file->getMimeType();
+        $type = str_starts_with((string) $mime, 'image/') ? 'IMAGE' : ($mime === 'video/mp4' ? 'VIDEO' : 'DOCUMENT');
+        $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
+        $name = preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'bukti-laporan.' . strtolower($file->guessExtension() ?: 'bin');
+        $name = mb_substr($name, 0, 180);
+        return [$path, $type, $name, $userId];
+    }
+
+    private function logSensitiveAccess(Request $request, string $event, string $entity, ?int $entityId, string $outcome, string $purpose): void
+    {
+        try {
+            DB::table('data_access_logs')->insert([
+                'user_id' => $request->user()?->user_id, 'institution_id' => $request->user()?->institution_id,
+                'role_code' => $request->user()?->user_type, 'event_name' => $event, 'entity_name' => $entity,
+                'entity_id' => $entityId, 'outcome' => $outcome, 'purpose' => $purpose,
+                'ip_address' => $request->ip(), 'user_agent' => mb_substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
+            ]);
+        } catch (\Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    public function recordConsent(Request $request)
+    {
+        $user = $request->user();
+        $data = $request->validate([
+            'consent_type' => ['required', 'in:PRIVACY_NOTICE,GUARDIAN_PROCESSING'],
+            'status' => ['required', 'in:GRANTED,DECLINED,WITHDRAWN,ACKNOWLEDGED'],
+            'subject_user_id' => ['nullable', 'integer', 'exists:users,user_id'],
+        ]);
+
+        $subjectId = (int) ($data['subject_user_id'] ?? $user->user_id);
+        $guardianConsent = $data['consent_type'] === 'GUARDIAN_PROCESSING';
+        if ($guardianConsent) {
+            abort_unless($user->user_type === 'PARENT' && $subjectId !== (int) $user->user_id, 403, 'Persetujuan wali harus dicatat oleh wali untuk akun anak yang terhubung.');
+            abort_unless(DB::table('guardian_links')->where('guardian_user_id', $user->user_id)->where('student_user_id', $subjectId)->whereNotNull('verified_at')->exists(), 403, 'Hubungan wali dan anak belum diverifikasi oleh institusi.');
+        } else {
+            abort_unless($subjectId === (int) $user->user_id, 403, 'Pengguna hanya dapat mencatat persetujuan untuk dirinya sendiri.');
+        }
+
+        $purpose = $guardianConsent
+            ? 'Persetujuan wali untuk pemrosesan data dan layanan pendidikan anti-perundungan anak.'
+            : 'Pemberitahuan privasi dan pemrosesan data layanan SAHABAT AI.';
+        DB::transaction(function () use ($data, $user, $subjectId, $guardianConsent, $purpose) {
+            DB::table('consent_records')->insert([
+                'subject_user_id' => $subjectId, 'recorded_by_user_id' => $user->user_id,
+                'consent_type' => $data['consent_type'], 'purpose' => $purpose,
+                'policy_version' => config('privacy.policy_version'), 'status' => $data['status'],
+                'legal_basis' => $guardianConsent ? 'GUARDIAN_CONSENT' : ($data['status'] === 'ACKNOWLEDGED' ? 'NOTICE' : 'CONSENT'),
+                'source' => 'AUTHENTICATED_ACCOUNT', 'metadata' => json_encode(['actor_role' => $user->user_type], JSON_UNESCAPED_UNICODE),
+                'recorded_at' => now(), 'withdrawn_at' => $data['status'] === 'WITHDRAWN' ? now() : null,
+            ]);
+            if ($guardianConsent && in_array($data['status'], ['GRANTED', 'WITHDRAWN'], true)) {
+                DB::table('users')->where('user_id', $subjectId)->update([
+                    'consent_status' => $data['status'] === 'GRANTED' ? 'GRANTED' : 'REVOKED', 'updated_at' => now(),
+                ]);
+                DB::table('guardian_links')->where('student_user_id', $subjectId)->where('guardian_user_id', $user->user_id)
+                    ->update(['consent_for_child' => $data['status'] === 'GRANTED' ? 1 : 0]);
+            } elseif (!$guardianConsent && $user->user_type === 'STUDENT' && in_array($data['status'], ['GRANTED', 'WITHDRAWN', 'DECLINED'], true)) {
+                DB::table('users')->where('user_id', $user->user_id)->update([
+                    'consent_status' => $data['status'] === 'GRANTED' ? 'GRANTED' : 'REVOKED', 'updated_at' => now(),
+                ]);
+            }
+        });
+
+        return response()->json(['ok' => true, 'recorded' => true], 201);
     }
 
     public function trackReport(Request $request)

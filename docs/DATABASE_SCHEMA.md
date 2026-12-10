@@ -14,11 +14,13 @@ Database aktif `sahabat_ai_db` berisi seluruh tabel domain inti rancangan (49 ta
 | Evaluasi | surveys, survey_questions, survey_responses, survey_answers |
 | Notifikasi & audit | notifications, audit_logs |
 
-Tambahan: `case_safety_assessments` menyimpan asesmen keselamatan konselor; `data_access_logs` mencatat akses detail laporan dan unduhan bukti. `migrations` dikelola Laravel.
+Tambahan: `case_safety_assessments` menyimpan asesmen keselamatan konselor; `data_access_logs` mencatat pembukaan detail, identitas pelapor, unduhan bukti, serta penolakan akses; `consent_records` menyimpan riwayat consent append-only. `migrations` dikelola Laravel.
 
 ## Perbedaan dan keputusan migrasi
 
-Tabel rekomendasi `case_status_histories` dan `consent_records` belum tersedia. Untuk saat ini riwayat tindakan/status dicatat sebagai `case_actions`, aktivitas administratif dicatat sebagai `audit_logs`, dan status consent berada pada `users`. Migrasi pemisahan harus menjaga relasi serta data lama dan belum dilakukan.
+Riwayat tindakan/status tetap berada di `case_actions`. Status consent ringkas pada `users` dipertahankan untuk kompatibilitas; record baru mencatat subjek, pencatat, jenis, tujuan, versi kebijakan, status, dasar pemrosesan, sumber, waktu, dan penarikan. Consent wali terhubung ke `guardian_links` yang sudah diverifikasi. Foreign key mencegah penghapusan subjek consent yang menghilangkan jejaknya.
 
-Jalankan `php artisan migrate:status` untuk status migrasi. Sebelum menerapkan migrasi baru ke data penting, buat backup database. Jangan menggunakan `migrate:fresh` atau `migrate:refresh` pada database ini.
+`data_access_logs` mempunyai `role_code` dan `outcome` selain user, institusi, resource, action, waktu, tujuan aman, IP, dan user agent. Log tidak boleh memuat isi laporan, catatan konseling, password, atau token. Aplikasi hanya menyediakan operasi insert untuk log akses.
+
+Database aktif diverifikasi berisi 49 tabel inti, 3 tabel tambahan (`case_safety_assessments`, `data_access_logs`, `consent_records`), serta tabel `migrations` (53 tabel total). Jalankan `php artisan migrate:status` untuk status migrasi. Jangan menggunakan `migrate:fresh` atau `migrate:refresh` pada database ini.
 
